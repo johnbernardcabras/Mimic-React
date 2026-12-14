@@ -1,15 +1,30 @@
-import { GoogleGenAI } from '@google/genai';
-
-const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
-const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
+const PROXY_URL =
+    import.meta.env.VITE_PROXY_URL ||
+    "https://mimic-gemini-proxy.educators1.workers.dev";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function askMimicTutor({ topic, userName, chatHistory, userMessage }) {
-    if (!ai) {
-        throw new Error('Missing VITE_GEMINI_API_KEY in .env.local');
+async function callGeminiProxy({ contents, systemInstruction, generationConfig }) {
+    const response = await fetch(PROXY_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            model: "gemini-2.5-flash",
+            contents,
+            systemInstruction,
+            generationConfig,
+        }),
+    });
+
+    if (!response.ok) {
+        throw new Error(`Proxy error: ${response.status}`);
     }
 
+    const data = await response.json();
+    return data.text || "";
+}
+
+export async function askMimicTutor({ topic, userName, chatHistory, userMessage }) {
     const userNeedsHint = /(^|\b)(idk|i don't know|dont know|not sure|no idea|hint|help|stuck|confused)(\b|$)/i.test(
         userMessage.trim()
     );
@@ -17,7 +32,7 @@ export async function askMimicTutor({ topic, userName, chatHistory, userMessage 
     const systemInstruction = `
 You are MIMIC, an intelligent, encouraging AI learning tutor built around the Feynman Technique.
 Current study topic: "${topic}".
-Student's name: "${userName || 'Student'}".
+Student's name: "${userName || "Student"}".
 
 Rules:
 - Never use emojis in your responses.
@@ -33,42 +48,41 @@ Rules:
 Return ONLY raw JSON matching this exact schema:
 {
   "reply": "Your conversational response",
-  "hint": "${userNeedsHint ? 'A 1-sentence hint helping them answer' : ''}"
+  "hint": "${userNeedsHint ? "A 1-sentence hint helping them answer" : ""}"
 }
 `.trim();
 
     const contents = [
         ...chatHistory
-            .filter((msg) => (msg.sender === 'user' || msg.sender === 'mimic') && !msg.isError)
+            .filter((msg) => (msg.sender === "user" || msg.sender === "mimic") && !msg.isError)
             .map((msg) => ({
-                role: msg.sender === 'user' ? 'user' : 'model',
+                role: msg.sender === "user" ? "user" : "model",
                 parts: [{ text: msg.text }],
             })),
-        { role: 'user', parts: [{ text: userMessage }] },
+        { role: "user", parts: [{ text: userMessage }] },
     ];
 
     let lastError;
     for (let attempt = 0; attempt < 3; attempt++) {
         try {
-            const response = await ai.models.generateContent({
-                model: 'gemini-3.5-flash-lite',
+            const rawText = await callGeminiProxy({
                 contents,
-                config: {
-                    systemInstruction,
-                    responseMimeType: 'application/json',
+                systemInstruction,
+                generationConfig: {
+                    responseMimeType: "application/json",
                     temperature: 0.7,
                 },
             });
 
-            const cleanJson = (response.text || '')
-                .replace(/^```json\s*/i, '')
-                .replace(/```\s*$/i, '')
+            const cleanJson = rawText
+                .replace(/^```json\s*/i, "")
+                .replace(/```\s*$/i, "")
                 .trim();
 
             const parsed = JSON.parse(cleanJson);
             return {
-                reply: parsed.reply || 'Tell me more about how you understand that.',
-                hint: userNeedsHint ? parsed.hint || '' : '',
+                reply: parsed.reply || "Tell me more about how you understand that.",
+                hint: userNeedsHint ? parsed.hint || "" : "",
             };
         } catch (err) {
             lastError = err;
@@ -88,28 +102,27 @@ export async function suggestExploreTopics(query) {
 
     const titleCase = clean.replace(/\b\w/g, (c) => c.toUpperCase());
 
-    if (!ai) {
-        return [
-            `${titleCase} Fundamentals`,
-            `Core Principles of ${titleCase}`,
-            `Real-World Applications of ${titleCase}`,
-            `Advanced ${titleCase} Concepts`,
-        ];
-    }
-
     try {
-        const response = await ai.models.generateContent({
-            model: 'gemini-3.5-flash-lite',
-            contents: `Generate 6 specific, concise study topic titles related to "${clean}" for a student learning platform. Return ONLY a JSON array of 6 short strings (2 to 5 words each), no emojis.`,
-            config: {
-                responseMimeType: 'application/json',
+        const rawText = await callGeminiProxy({
+            contents: [
+                {
+                    role: "user",
+                    parts: [
+                        {
+                            text: `Generate 6 specific, concise study topic titles related to "${clean}" for a student learning platform. Return ONLY a JSON array of 6 short strings (2 to 5 words each), no emojis.`,
+                        },
+                    ],
+                },
+            ],
+            generationConfig: {
+                responseMimeType: "application/json",
                 temperature: 0.5,
             },
         });
 
-        const cleanJson = (response.text || '')
-            .replace(/^```json\s*/i, '')
-            .replace(/```\s*$/i, '')
+        const cleanJson = rawText
+            .replace(/^```json\s*/i, "")
+            .replace(/```\s*$/i, "")
             .trim();
 
         const list = JSON.parse(cleanJson);
